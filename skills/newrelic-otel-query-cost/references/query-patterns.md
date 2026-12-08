@@ -18,6 +18,23 @@ LIMIT 50
 
 service.nameとlevelが存在するか、実値がERRORかを確認する。50件は調査用の抜粋であり、全エラー件数ではない。時間範囲が7日必要な依頼なら30分へ勝手に短縮しない。LIMITは応答量の制御として説明する。
 
+## 既存ログパーティションでスキャン対象を絞る
+
+対象サービスや環境のログが既存のパーティションにまとまっていれば、`FROM`に必要なパーティションだけを指定し、無関係なログのスキャンを減らす。対象アカウントのLogs画面のパーティション一覧や、利用できる読み取り用のNerdGraphツールで、実名・振り分け条件・保持期間を確認する。[ログパーティションの公式ガイド](https://docs.newrelic.com/docs/logs/ui-data/data-partitions/)・[NerdGraphでのルールの参照](https://docs.newrelic.com/docs/apis/nerdgraph/examples/nerdgraph-data-partition-rules-tutorial/)
+
+たとえば、対象期間のcheckoutのOTLPログが`Log_checkout`にそろっている場合は、確認済みの`severity.text`で件数を集計する。混在環境では、対象パーティションに他の収集経路のログが含まれる場合に、確認済みの属性でOTLP由来に限定する。
+
+```sql
+FROM Log_checkout
+SELECT count(*)
+WHERE service.name = 'checkout' AND severity.text = 'ERROR'
+SINCE 30 minutes ago
+```
+
+振り分けは取り込み時に行われる。ルールの適用前に取り込まれたログは取り込み時のパーティションに残り、ルールに該当しないログは既定の`Log`に入る。必要なログが複数にまたがる場合は、`FROM Log, Log_checkout`のように対象を列挙し、サービスやログレベルの条件を保つ。振り分け範囲が不明な場合は、パーティションを省く前に結果への影響を確認する。
+
+効果を測るときは、同じ固定期間と条件で結果の同等性を確認し、検査イベント数と対象クエリに対応する記録CCUをそれぞれ比較する。記録CCUが得られなければ、コスト削減は未測定とする。[計測と結果の比較](measurement.md#比較方法)
+
 ## filter()の書き換え
 
 ```sql
@@ -28,6 +45,18 @@ SINCE 1 hour ago
 ```
 
 エラー条件を外側WHEREへ移すと2つめのcount(*)もエラーだけになり、分母が変わる。この形を非効率という理由だけで書き換えない。単独のfiltered countでも、該当なしの0とnullの差やFACETが消える影響を評価する。
+
+すべての集計で同じ条件を繰り返している場合は、その共通部分を外側の`WHERE`にまとめる。たとえば、checkoutの観測済みserver Spanの件数と、エラーSpanの平均所要時間を集計する場合は、サービスとSpan種別の条件を外側に置き、エラー条件を平均の`filter()`に残す。
+
+```sql
+FROM Span
+SELECT count(*) AS observedServerSpans,
+       filter(average(duration.ms), WHERE otel.status_code = 'ERROR') AS errorSpanDurationMs
+WHERE service.name = 'checkout' AND span.kind = 'server'
+SINCE 1 hour ago
+```
+
+条件に合わない行だけで構成される`FACET`や時系列バケットがある場合は、書き換え前後でグループの有無と0・nullの扱いを照合する。同じ文字列属性への完全一致の列挙は、たとえば`service.name = 'checkout' OR service.name = 'cart'`を`service.name IN ('checkout', 'cart')`にまとめられる。削減効果は対象クエリで計測する。[NRQL公式リファレンス](https://docs.newrelic.com/docs/nrql/nrql-syntax-clauses-functions/)
 
 ## 反復調査の計画を絞る
 
@@ -47,6 +76,12 @@ SINCE 1 hour ago
 具体的なトレースIDが分かれば、その属性の実名を確認して絞る。全Spanを長期間かつ複数の高カーディナリティ属性でFACETするより、対象サービス・発生時刻から必要範囲を決める。
 
 FACETを上位20にする場合は全対象の一覧ではないと伝える。時系列は必要な検出粒度に合わせる。TIMESERIESを付ければ常に軽くなるとはしない。
+
+## 一致するキーの有無だけを調べるJOIN
+
+`INNER JOIN`の右側がキーごとに1行で、右側の列を集計・表示・追加条件に使わない場合は、`WHERE <左のキー> IN (<右のキー集合を返すサブクエリ>)`を比較候補にする。実際のキーの型、両側の期間、欠損の扱いをそろえ、元のJOINの内側の`LIMIT`と候補のサブクエリや`uniques()`の上限で、対象キーが欠けないことを確認する。
+
+右側に同じキーが複数あれば、JOINで増える左側の行数が件数や平均に影響し得る。右側の一意性を確認し、固定期間で結果を照合してから採用する。[JOINの仕様](https://docs.newrelic.com/docs/nrql/using-nrql/subquery-joins/)・[サブクエリの仕様](https://docs.newrelic.com/docs/nrql/using-nrql/subqueries-in-nrql/)
 
 ## 既存Metric・E2M
 

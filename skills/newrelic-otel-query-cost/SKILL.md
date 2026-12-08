@@ -22,7 +22,7 @@ description: Review and optimize NRQL cost for OpenTelemetry SDK, Collector and 
 - OTLPのデータ選択・単位・エラー定義と例：[opentelemetry.md](references/opentelemetry.md)
 - 型・関連ID・欠測・Kubernetes等：[opentelemetry-data-model.md](references/opentelemetry-data-model.md)
 - DB360・receiver・Prometheusの集計条件：[opentelemetry-integrations.md](references/opentelemetry-integrations.md)
-- 改善例・検索やカーディナリティ：[query-patterns.md](references/query-patterns.md)
+- 改善例・ログパーティション・検索やカーディナリティ：[query-patterns.md](references/query-patterns.md)
 - 計測と結果の比較：[measurement.md](references/measurement.md)
 - サイト性能・反復調査の運用：[operations.md](references/operations.md)
 - NerdGraph経由のNRQL実行計画：[nerdgraph.md](references/nerdgraph.md)
@@ -41,6 +41,7 @@ description: Review and optimize NRQL cost for OpenTelemetry SDK, Collector and 
 
 - **対象と期間を合わせる**：アカウント、イベント型、サービス、実効時間範囲を確認する。通常NRQLのSINCE省略時は直近1時間。ダッシュボードやツール引数の上書きも確認する。アラートは集約ウィンドウと評価設定を見る。
 - **大きい処理を先に確認する**：広いLog/Span、先頭ワイルドカードの本文検索、正規表現、高カーディナリティのFACET・uniques()・uniqueCount()、JOINやサブクエリを調べる。構造化属性、対象範囲、必要な精度・粒度から改善する。
+- **既存ログパーティションを使う**：必要なログと期間をカバーするパーティションを確認し、NRQLの`FROM`に指定する。
 - **反復を減らす**：同じ母集団への複数集計をまとめ、取得済み結果と安定したメタデータを再利用する。HTTPリクエスト数と内包するNRQL実行数は別に数える。
 - **必要な情報を返す**：SELECT属性とLIMITを目的に合わせる。通常のSELECT *はLIMIT省略時100件、FACETは既定10件。LIMIT MAXも全件取得ではない。全件が必要なら取得漏れを確認し、応答量と検査件数・CCUを別々に計測する。
 - **意味を照合する**：期間、母集団、分母、単位、ゼロとnull、欠測、FACETの選出対象、時系列粒度を維持する。Metricへの置換は、集計定義と必要な属性が合う場合に選ぶ。backtickや除算だけでは負荷を判定できない。
