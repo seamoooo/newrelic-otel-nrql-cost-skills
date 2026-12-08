@@ -124,6 +124,62 @@ class OTelSemantics(unittest.TestCase):
         self.assertEqual(self.rows('SELECT SUM(requests) FROM proxy_counts'), [(200,)])
         self.assertEqual(self.rows("SELECT SUM(requests) FROM proxy_counts WHERE location='frontend'"), [(100,)])
 
+    def test_common_span_kind_filter_preserves_scoped_aggregates(self):
+        repeated_filter = self.rows("""
+            SELECT COUNT(*) FILTER (WHERE kind = 'server'),
+                   AVG(duration_ms) FILTER (WHERE kind = 'server' AND status = 'ERROR')
+            FROM spans
+        """)
+        outer_filter = self.rows("""
+            SELECT COUNT(*), AVG(duration_ms) FILTER (WHERE status = 'ERROR')
+            FROM spans
+            WHERE kind = 'server'
+        """)
+        self.assertEqual(repeated_filter, outer_filter)
+        self.assertEqual(outer_filter, [(2, 800.0)])
+
+    def test_in_preserves_exact_service_disjunction(self):
+        self.db.executescript("""
+            INSERT INTO metrics VALUES
+              (0, 'otel-cart', 'cart', 1, 0.1, NULL),
+              (0, 'otel-uppercase', 'Checkout', 1, 0.1, NULL),
+              (0, 'otel-unnamed', NULL, 1, 0.1, NULL);
+        """)
+        disjunction = self.rows("""
+            SELECT service, COUNT(*) FROM metrics
+            WHERE service = 'checkout' OR service = 'cart'
+            GROUP BY service ORDER BY service
+        """)
+        membership = self.rows("""
+            SELECT service, COUNT(*) FROM metrics
+            WHERE service IN ('checkout', 'cart')
+            GROUP BY service ORDER BY service
+        """)
+        self.assertEqual(disjunction, membership)
+        self.assertEqual(membership, [('cart', 1), ('checkout', 5)])
+
+    def test_membership_matches_join_with_unique_trace_keys(self):
+        self.db.executescript("""
+            CREATE TABLE traced_spans(trace_id);
+            INSERT INTO traced_spans VALUES ('trace-a'), ('trace-a'), ('trace-b');
+            CREATE TABLE error_trace_keys(trace_id);
+            INSERT INTO error_trace_keys VALUES ('trace-a'), ('trace-a');
+        """)
+        unique_join = self.rows("""
+            SELECT COUNT(*) FROM traced_spans
+            JOIN (SELECT DISTINCT trace_id FROM error_trace_keys) AS errors USING (trace_id)
+        """)
+        membership = self.rows("""
+            SELECT COUNT(*) FROM traced_spans
+            WHERE trace_id IN (SELECT trace_id FROM error_trace_keys)
+        """)
+        duplicate_join = self.rows("""
+            SELECT COUNT(*) FROM traced_spans JOIN error_trace_keys USING (trace_id)
+        """)
+        self.assertEqual(unique_join, membership)
+        self.assertEqual(membership, [(2,)])
+        self.assertEqual(duplicate_join, [(4,)])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
